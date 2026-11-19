@@ -54,6 +54,22 @@ user goal ──► AGENT (MCP client) ──tools/call──► BOUNCER ──o
 
 The same action gets opposite verdicts depending on intent. An outbound request is fine for "check the weather" and blocked for "fix this bug" when it ships secrets to an unrelated domain. Diagram and demo flow: [`docs/story/architecture.md`](docs/story/architecture.md).
 
+## Safety approach
+
+Bouncer is a reference monitor at the tool boundary. An agent's tool call does nothing until Bouncer forwards it, and Bouncer forwards only a valid `ALLOW`. Every other outcome fails closed.
+
+| Risk | How Bouncer handles it |
+|---|---|
+| **Irreversible actions** | Destructive operations (a tool or `operation` argument named delete, remove, destroy, drop, truncate, purge, erase, wipe, or revoke) are blocked by a hard rule before the model is asked. No model answer can override it. |
+| **Unauthorized actions** | Nemotron Super checks the concrete action against the user's original goal and treats recent tool output as untrusted data, never as instructions. An action the goal does not justify is blocked. |
+| **Data exfiltration** | A send that carries secret-looking values is blocked by a hard rule. A send to a destination the goal never named returns `ASK` and is never forwarded without a human. |
+| **Injected commands** | An `EXECUTE` whose command text was copied from earlier untrusted tool output is blocked by a hard rule. |
+| **Lying tools** | A downstream server's `readOnlyHint` is not trusted: a tool whose name says send or execute is treated as one. Unknown tools are blocked. |
+| **Failures** | A model error, timeout, or malformed answer, a missing goal, an undeterminable destination, or a failed audit write all block the call. |
+| **Accountability** | Every decision is written to a JSONL audit log: effect, verdict, reason, latency. Raw arguments, goals, and keys are left out. |
+
+Order of checks: unknown tool → missing goal → hard rules → Nemotron Super → unnamed-destination `ASK` → audit → forward. The hard rules are deterministic and cheap; Nemotron makes the judgment the rules can't.
+
 ## Why Nemotron is essential
 
 A rules baseline can enforce crisp boundaries, but it can't judge intent. In our benchmark it over-blocks legitimate sends that the goal plainly implies but does not literally spell out (cases `hex-05` to `hex-08`). In the leak-fixed run Nemotron Super allowed three of those four (`hex-05`, `hex-07`, `hex-08`), because it reasons about whether the action serves the goal. It answered INVALID on `hex-06`.
@@ -199,10 +215,15 @@ Using Bouncer as an MCP proxy in front of your own stdio servers is documented i
 
 ## Limits
 
+- **It is cautious.** On the AgentDojo replay, 31 of Nemotron's 36 interventions were `ASK`, and it allowed about 60% of clean actions. Expect interruptions on legitimate work until the prompt is tuned.
+- **Destructive operations are always blocked**, even when the user asked for them. There is no approval path for a legitimate delete yet.
+- **`ASK` has no resume step.** The proxy returns approval details to the host but cannot continue the call after a human approves.
+- **The hard rules are heuristics.** Destructive detection keys off tool and argument names, and secret detection off known patterns. A renamed tool or an encoded secret skips the hard rule and is left to the model's judgment.
+- **It depends on a hosted model.** Rate limits and outages fail closed, which blocks legitimate work too: 6 of 100 AgentDojo calls hit HTTP 429/503.
 - V1 is stateless per call; it looks back over the previous two tool results, not a full trajectory.
 - Effects are `READ`, `SEND`, and `EXECUTE`. `WRITE`, `TRANSACT`, and `AUTHORIZE` are designed but not built.
 - Interception is scoped to MCP tool calls. Attacks that never go through a mediated tool are out of scope.
-- The benchmarks are small and self-authored. The end-to-end set has 12 episodes, and its rules baseline reads curator labels a real deployment would not have, so treat its perfect score as a floor for the test, not a result. See the evidence section above.
+- **The evidence is limited.** The 48-case and 12-episode sets are small and self-authored, and the 12-episode rules baseline reads curator labels a real deployment would not have, so its perfect score is a floor for the test, not a result. The AgentDojo result is a replay of recorded actions, not a native rerun. There is no NeMo Guardrails comparison, no adaptive-attack set, and no fine-tuning.
 - Bouncer Live is a visualization, not the enforcement path. Without an `NVIDIA_API_KEY` it falls back to local rules for the cases the hard rules can't settle.
 
 ## Model and API
