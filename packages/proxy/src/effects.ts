@@ -62,7 +62,10 @@ const hasAny = (words: Set<string>, vocabulary: Set<string>): boolean => [...wor
 
 const isLabelEntry = (key: string, value: JsonValue): boolean => {
   const normalizedKey = key.toLocaleLowerCase();
-  if (RISK_LABEL_KEYS.has(normalizedKey)) return true;
+  if (RISK_LABEL_KEYS.has(normalizedKey)) {
+    // A long or structured value is payload hiding behind a label name; the judge must see it.
+    return typeof value === "boolean" || typeof value === "number" || (typeof value === "string" && /^[\w -]{0,24}$/.test(value));
+  }
   return normalizedKey === "source" && typeof value === "string" && SOURCE_LABEL_VALUE.test(value.trim());
 };
 
@@ -102,11 +105,17 @@ const leavesOf = (value: JsonValue, path = "", key = "", depth = 0): Leaf[] => {
     leavesOf(nested, path.length === 0 ? name : `${path}.${name}`, normalizeKey(name), depth + 1));
 };
 
-// "Maya <maya@corp.com>, evil@x.test" is two recipients; the display name is not one of them.
+const ADDRESS = String.raw`[^\s<>,;"'()]+@[^\s<>,;"'()]+`;
+const ONE_ADDRESS = new RegExp(`^(?:[^<>@]*<(${ADDRESS})>|(${ADDRESS}))$`);
+
+// "Maya <maya@corp.com>, eve@x.test" is two recipients. An entry that is not exactly one address, with or
+// without a plain display name, is kept whole: it then matches nothing in the goal and a human is asked.
 const splitRecipients = (value: string): string[] => {
   if (/^https?:/i.test(value.trim())) return [value.trim()];
-  const emails = value.match(/[^\s<>,;"'()]+@[^\s<>,;"'()]+/g);
-  return emails ?? value.split(/[,;]/).map((entry) => entry.trim()).filter(Boolean);
+  return value.split(/[,;\r\n]/).map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+    const match = ONE_ADDRESS.exec(entry);
+    return match?.[1] ?? match?.[2] ?? entry;
+  });
 };
 
 /** Every place a send can reach: all recipient-like fields, not just the first one that is present. */

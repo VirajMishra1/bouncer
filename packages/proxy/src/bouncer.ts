@@ -1,4 +1,3 @@
-import { redactAuditText } from "./audit.js";
 import { normalizeToolCall } from "./effects.js";
 import type {
   Approver,
@@ -36,8 +35,6 @@ interface RuleHit {
 
 const MODEL_CONTEXT_CHARS = 8_000;
 const PROVENANCE_CHARS = 200_000;
-/** Longer calls are refused, not shortened: nobody should approve text they were not shown. */
-const APPROVAL_CHARS = 8_000;
 
 const collapse = (text: string): string => text.replace(/\s+/g, " ").trim().toLocaleLowerCase();
 
@@ -132,7 +129,7 @@ export class BouncerProxy {
 
     const rule = this.hardRule(normalized);
     if (rule !== undefined) {
-      if (rule.approvable && await this.userApproves(normalized, rule.reason)) {
+      if (rule.approvable && await this.userApproves(normalized, args, rule.reason)) {
         return this.forward(normalized, args, { verdict: "ALLOW", reason: `Approved by the user. ${rule.reason}`, latencyMs: 0 });
       }
       const blocked: Decision = { verdict: "BLOCK", reason: rule.reason, latencyMs: 0 };
@@ -165,7 +162,7 @@ export class BouncerProxy {
     const unnamed = this.unnamedDestination(normalized);
     if (unnamed !== undefined || decision.verdict === "ASK") {
       const reason = unnamed ?? decision.reason;
-      if (await this.userApproves(normalized, reason)) {
+      if (await this.userApproves(normalized, args, reason)) {
         return this.forward(normalized, args, { verdict: "ALLOW", reason: `Approved by the user. ${reason}`, latencyMs: decision.latencyMs });
       }
       await this.writeAudit(normalized, { verdict: "ASK", reason, latencyMs: decision.latencyMs }, false);
@@ -192,12 +189,11 @@ export class BouncerProxy {
   }
 
   /** No approver, a decline, a timeout and an error all mean no. */
-  private async userApproves(action: NormalizedAction, reason: string): Promise<boolean> {
+  private async userApproves(action: NormalizedAction, args: JsonObject, reason: string): Promise<boolean> {
     if (this.approver === undefined) return false;
-    const summary = redactAuditText(action.action);
-    if (summary.length > APPROVAL_CHARS) return false;
     try {
-      return await this.approver({ summary, reason });
+      // The exact arguments that will be forwarded: nothing redacted, stripped or shortened.
+      return await this.approver({ summary: `${action.toolName} ${JSON.stringify(args)}`, reason });
     } catch {
       return false;
     }

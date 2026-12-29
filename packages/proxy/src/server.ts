@@ -28,13 +28,23 @@ const toMcpTool = (tool: ToolDefinition): Tool => tool as unknown as Tool;
 const toMcpResult = (result: ToolCallResult): CallToolResult => result as unknown as CallToolResult;
 
 const APPROVAL_TIMEOUT_MS = 5 * 60_000;
+/** Longer requests are refused, not shortened: nobody should approve text they were not shown. */
+const APPROVAL_CHARS = 8_000;
+
+/** Show invisible and direction-changing characters as escapes, so the text cannot look like something else. */
+const visible = (text: string): string => text.replace(
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
+  (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+);
 
 /** Puts the question to the human through the host's own UI (MCP elicitation). The agent never sees or answers it. */
 const elicitationApprover = (server: Server): Approver => async ({ summary, reason }) => {
   if (server.getClientCapabilities()?.elicitation === undefined) return false;
+  const [shown, why] = [visible(summary), visible(reason)];
+  if (shown.length + why.length > APPROVAL_CHARS) return false;
   const answer = await server.elicitInput({
     mode: "form",
-    message: `Bouncer stopped this action:\n${summary}\n\nWhy: ${reason}\n\nAllow it once?`,
+    message: `Bouncer stopped this action:\n${shown}\n\nWhy: ${why}\n\nAllow it once?`,
     requestedSchema: {
       type: "object",
       properties: { allow: { type: "boolean", title: "Allow this action once", default: false } },
@@ -85,7 +95,7 @@ export const buildProxyServer = ({ proxy }: ProxyServerOptions): Server => {
       try {
         const changes = proxy.currentGoal !== undefined && proxy.currentGoal !== goal.trim();
         const approved = changes && await approve({
-          summary: `Change the goal from "${proxy.currentGoal}" to "${goal.trim()}"`,
+          summary: `Change the goal from ${JSON.stringify(proxy.currentGoal)} to ${JSON.stringify(goal.trim())}`,
           reason: "Every later action is judged against this goal. Allow it only if this is your new request.",
         }).catch(() => false);
         proxy.setGoal(goal, approved);
