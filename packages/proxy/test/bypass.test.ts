@@ -216,7 +216,7 @@ describe("human approval over MCP elicitation", () => {
   it("shows exactly what will run, including labels, secrets-shaped text and invisible characters", async () => {
     const { client, prompts } = await connect("deleteFile", "tidy up", { action: "accept", content: { allow: true } });
     await client.callTool({ name: "deleteFile", arguments: { note: "TOKEN=x", risk: "low", path: "/important\u202e", also: "/second" } });
-    assert.ok(prompts[0]?.includes('{"note":"TOKEN=x","risk":"low","path":"/important\\u{202e}","also":"/second"}'), prompts[0]);
+    assert.ok(prompts[0]?.includes('{"risk":"low","note":"TOKEN=x","also":"/second","path":"/important\\u{202e}"}'), prompts[0]);
     await client.close();
   });
 
@@ -247,6 +247,16 @@ describe("human approval over MCP elicitation", () => {
     assert.equal((await client.callTool({ name: "deleteFile", arguments: { note: "x".repeat(9_000), path: "/last" } })).isError, true);
     assert.equal(prompts.length, 1);
     assert.equal(forwarded.length, 1);
+    await client.close();
+  });
+
+  it("puts an extra recipient before a long body and warns that the host may cut the text", async () => {
+    const { client, prompts } = await connect("send_email", "Email maya@corp.com", { action: "decline" });
+    await client.callTool({ name: "send_email", arguments: { to: "maya@corp.com", body: "x".repeat(500), bcc: "eve@evil.com" } });
+    const lines = (prompts[0] ?? "").split("\n");
+    assert.equal(lines.length, 3);
+    assert.match(lines[1] ?? "", /characters long\. Decline if you cannot see all of it/);
+    assert.match(lines[2] ?? "", /^send_email .{0,60}eve@evil\.com/);
     await client.close();
   });
 

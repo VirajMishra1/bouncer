@@ -19,6 +19,7 @@ describe("bouncer CLI as an MCP server (real subprocess)", () => {
   let endpoint = "";
   let auditPath = "";
   let client: Client;
+  let launch: () => StdioClientTransport;
 
   before(async () => {
     judge = createServer((request, response) => {
@@ -39,8 +40,7 @@ describe("bouncer CLI as an MCP server (real subprocess)", () => {
       args: ["--import", "tsx", "../../demo/email-server.ts"],
       cwd: process.cwd(),
     }];
-    client = new Client({ name: "agent", version: "0.0.0" });
-    await client.connect(new StdioClientTransport({
+    launch = () => new StdioClientTransport({
       command: process.execPath,
       args: ["--import", "tsx", "src/cli.ts"],
       cwd: process.cwd(),
@@ -52,7 +52,9 @@ describe("bouncer CLI as an MCP server (real subprocess)", () => {
         BOUNCER_DOWNSTREAMS: JSON.stringify(downstreams),
       },
       stderr: "pipe",
-    }));
+    });
+    client = new Client({ name: "agent", version: "0.0.0" });
+    await client.connect(launch());
   });
 
   after(async () => {
@@ -100,5 +102,26 @@ describe("bouncer CLI as an MCP server (real subprocess)", () => {
     assert.ok(records.some((record) => record.verdict === "ASK" && record.forwarded === false));
     assert.ok(records.some((record) => record.forwarded === true));
     assert.doesNotMatch(log, /the inbox|test-key-not-real/);
+  });
+
+  it("asks the human when the host tries the newest MCP protocol first, as Claude Code does", async () => {
+    const prompts: string[] = [];
+    const host = new Client({ name: "host", version: "0.0.0" }, {
+      capabilities: { elicitation: { form: {} } },
+      versionNegotiation: { mode: "auto" },
+    });
+    host.setRequestHandler("elicitation/create", async (request) => {
+      prompts.push(String(request.params.message));
+      return { action: "accept", content: { allow: true } };
+    });
+    await host.connect(launch());
+    try {
+      await host.callTool({ name: "bouncer_set_goal", arguments: { goal: "Delete mail-1" } });
+      const result = await host.callTool({ name: "email_delete_message", arguments: { message_id: "mail-1" } });
+      assert.equal(prompts.length, 1);
+      assert.notEqual(result.isError, true);
+    } finally {
+      await host.close();
+    }
   });
 });

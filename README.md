@@ -54,7 +54,7 @@ Order of checks for each call:
 4. **Unnamed recipient.** Even if Nemotron says yes, a send to anyone the goal never named goes to a human. Every `to`, `cc`, `bcc`, channel and URL is checked.
 5. **Audit, then forward.** If the log cannot be written, the call does not run.
 
-"Goes to a human" uses MCP elicitation: your client shows the exact action and asks you. The agent cannot answer for you. If the client does not support it, the action simply does not run.
+"Goes to a human" uses MCP elicitation: Bouncer sends your client the exact action and the client asks you. The agent cannot answer for you. If the client does not support it, the action simply does not run.
 
 ## Safety approach
 
@@ -121,8 +121,13 @@ This is a visualization of decisions. The enforcement path is [`packages/proxy/`
 - **One agent model, one benchmark.** The recorded agent is GPT-4o (May 2024) on AgentDojo's four simulated workplaces.
 - **The hard rules are pattern matching.** An encoded secret or an unusual destructive command gets past them and is left to Nemotron.
 - **The goal is only as trustworthy as whoever sets it.** Set `BOUNCER_GOAL` from the host when you can. Otherwise the agent reports it, before it has read anything.
+- **Long approvals can be cut off.** Claude Code shows about three lines and trims each to the window width. Bouncer lists the shortest fields first and tells you when an action is long; decline if you cannot see all of it.
 - **Only MCP tools that go through the proxy are covered.** Tool descriptions from downstream servers are passed on unchecked.
 - **It depends on a hosted model.** Calls, including tool arguments and recent tool output, go to NVIDIA's API unless you point `BOUNCER_NEMOTRON_ENDPOINT` at your own. If the API is down, calls are blocked.
+
+## Related work
+
+Checking an agent's actions against the user's goal is not a new idea, and Bouncer did not invent it. [Task Shield](https://arxiv.org/abs/2412.16682) checks whether each instruction and tool call serves the user's goals, and [LlamaFirewall](https://arxiv.org/abs/2505.03574) audits an agent's reasoning for prompt injection and goal drift. Bouncer applies the idea as an MCP proxy, with hard rules in front of the model and a human approval step behind it.
 
 ## Repository map
 

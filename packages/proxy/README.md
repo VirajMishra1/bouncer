@@ -45,7 +45,7 @@ With several downstream servers, tools are exposed as `<server>__<tool>`. With o
 
 ## Asking a human
 
-Irreversible actions, unnamed recipients and goal changes are put to the user through MCP elicitation. The prompt shows the exact call and the reason. Approval covers that one call. If your client does not support elicitation, or you decline, nobody answers within five minutes, or the call is too long to show in full (8,000 characters), it does not run.
+Irreversible actions, unnamed recipients and goal changes are put to the user through MCP elicitation. The prompt carries the exact call and the reason. Claude Code trims long lines, so the shortest fields come first and long actions carry a warning. Approval covers that one call. If your client does not support elicitation, or you decline, nobody answers within five minutes, or the call is too long to show in full (8,000 characters), it does not run.
 
 A secret in an outgoing call is never offered for approval.
 

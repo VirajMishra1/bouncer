@@ -192,8 +192,11 @@ export class BouncerProxy {
   private async userApproves(action: NormalizedAction, args: JsonObject, reason: string): Promise<boolean> {
     if (this.approver === undefined) return false;
     try {
-      // The exact arguments that will be forwarded: nothing redacted, stripped or shortened.
-      return await this.approver({ summary: `${action.toolName} ${JSON.stringify(args)}`, reason });
+      // The exact arguments that will be forwarded: nothing redacted, stripped or shortened. Shortest first, so a host
+      // that cuts long lines hides the end of an email body rather than an extra recipient.
+      const size = (value: unknown): number => JSON.stringify(value)?.length ?? 0;
+      const shown = Object.fromEntries(Object.entries(args).sort(([, a], [, b]) => size(a) - size(b)));
+      return await this.approver({ summary: `${action.toolName} ${JSON.stringify(shown)}`, reason });
     } catch {
       return false;
     }

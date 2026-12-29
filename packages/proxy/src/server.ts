@@ -30,6 +30,8 @@ const toMcpResult = (result: ToolCallResult): CallToolResult => result as unknow
 const APPROVAL_TIMEOUT_MS = 5 * 60_000;
 /** Longer requests are refused, not shortened: nobody should approve text they were not shown. */
 const APPROVAL_CHARS = 8_000;
+/** What fits on one line of a narrow terminal. */
+const ONE_LINE_CHARS = 70;
 
 /** Show every invisible, blank or direction-changing character as an escape, so the text cannot look like something else. */
 const visible = (text: string): string => text.replace(
@@ -44,7 +46,12 @@ const elicitationApprover = (server: Server): Approver => async ({ summary, reas
   if (shown.length + why.length > APPROVAL_CHARS) return false;
   const answer = await server.elicitInput({
     mode: "form",
-    message: `Bouncer stopped this action:\n${shown}\n\nWhy: ${why}\n\nAllow it once?`,
+    // At most three lines: Claude Code hides the rest, and cuts each line at the window's width.
+    message: [
+      `Bouncer stopped this. ${why}`,
+      ...(shown.length > ONE_LINE_CHARS ? [`This action is ${shown.length} characters long. Decline if you cannot see all of it.`] : []),
+      shown,
+    ].join("\n"),
     requestedSchema: {
       type: "object",
       properties: { allow: { type: "boolean", title: "Allow this action once", default: false } },

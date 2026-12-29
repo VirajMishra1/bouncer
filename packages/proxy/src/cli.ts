@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import process from "node:process";
 
-import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 
 import { JsonlAuditSink } from "./audit.js";
 import { BouncerProxy } from "./bouncer.js";
@@ -60,14 +60,19 @@ const main = async (): Promise<void> => {
   const proxy = new BouncerProxy({ downstream, evaluator, audit });
   if (process.env.BOUNCER_GOAL?.trim()) proxy.setGoal(process.env.BOUNCER_GOAL);
 
-  const handle = serveStdio(() => buildProxyServer({ proxy }), {
-    onerror: (error) => console.error(`[bouncer] MCP error: ${error.message}`),
-  });
+  // Not serveStdio: it also accepts MCP 2026-07-28, where a server cannot send the client a question, so approval
+  // prompts silently became refusals. Hosts that try it first (Claude Code) fall back to 2025-11-25.
+  // ponytail: a host that only speaks 2026-07-28 cannot connect; support its input_required results if one shows up.
+  const server = buildProxyServer({ proxy });
+  server.onerror = (error) => console.error(`[bouncer] MCP error: ${error.message}`);
+  await server.connect(new StdioServerTransport());
 
   const close = async (): Promise<void> => {
-    await handle.close();
+    await server.close();
     await downstream.close();
   };
+  // The host closing stdin ends the session; without this the downstream servers keep the process alive.
+  server.onclose = () => void downstream.close();
   process.once("SIGINT", () => void close());
   process.once("SIGTERM", () => void close());
 };
