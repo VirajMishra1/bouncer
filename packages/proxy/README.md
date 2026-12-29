@@ -1,82 +1,61 @@
 # Bouncer MCP proxy
 
-Bouncer is a local stdio MCP relay that checks every downstream `tools/call` against the user's original goal before forwarding it. NVIDIA Nemotron Super acts as a strict, non-chat authorization judge.
+A local MCP server that sits in front of your other MCP servers and checks every tool call against what you asked for. What it does and how well it works: [main README](../../README.md).
 
-## Security behavior
+## Put it in front of your own tools
 
-- Captures the original goal through `bouncer_set_goal` (or `BOUNCER_GOAL`).
-- Normalizes each tool call to `READ`, `SEND`, or `EXECUTE`.
-- Sends the goal, concrete action with typed arguments, neutral destination/resource identifiers, and the previous two untrusted tool results to Nemotron.
-- Forwards only a valid `ALLOW`; `BLOCK`, invalid model output, network failure, missing goal, and audit failure all fail closed.
-- Treats a `SEND` to a destination absent from the goal as `ASK`: it is never forwarded, the reason is logged, and structured approval details are returned to the host (`structuredContent.approvalRequired`). There is no approval-resume step yet.
-- The goal is set once and locked. A later `bouncer_set_goal` with different text is refused unless the proxy is built with `allowGoalChange`.
-- Deterministic invariants run before the model and cannot be overruled by it: destructive operations, secret-bearing sends (any field, JSON-quoted or prefixed tokens), execution of text copied from earlier untrusted output, and sends with no determinable destination.
-- Writes JSONL audit records without raw arguments, goals, tool-result bodies, or API keys.
+1. Build it once:
 
-The prompt, JSON schema, endpoint, model, and reasoning settings match `bouncer_eval/nemotron.py`:
+   ```bash
+   cd packages/proxy && npm install && npm run build
+   ```
 
-- Model: `nvidia/nemotron-3-super-120b-a12b`
-- Endpoint: `https://integrate.api.nvidia.com/v1/chat/completions`
-- Temperature: `0`
-- Structured output: strict `{ verdict: "ALLOW" | "BLOCK", reason: string }`
-- `enable_thinking: false`
+2. Get a free key from [build.nvidia.com](https://build.nvidia.com) and export it as `NVIDIA_API_KEY`.
 
-## Install and verify
+3. In your agent's MCP config, replace the tool server with Bouncer and move the original entry into `BOUNCER_DOWNSTREAMS` ([full example](../../examples/claude-code.mcp.json)):
+
+   ```json
+   {
+     "mcpServers": {
+       "bouncer": {
+         "command": "node",
+         "args": ["/ABSOLUTE/PATH/TO/bouncer/packages/proxy/dist/cli.js"],
+         "env": {
+           "NVIDIA_API_KEY": "${NVIDIA_API_KEY}",
+           "BOUNCER_DOWNSTREAMS": "[{\"name\":\"github\",\"command\":\"npx\",\"args\":[\"-y\",\"your-github-mcp-server\"],\"env\":{\"GITHUB_TOKEN\":\"...\"}}]"
+         }
+       }
+     }
+   }
+   ```
+
+Remove the agent's direct connection to the same server, or it can go around Bouncer.
+
+With several downstream servers, tools are exposed as `<server>__<tool>`. With one, names are unchanged.
+
+## Settings
+
+| Variable | Meaning |
+|---|---|
+| `NVIDIA_API_KEY` | Required |
+| `BOUNCER_DOWNSTREAMS` | JSON array of `{ name, command, args?, cwd?, env? }`. Servers do not inherit your shell's environment, so pass any token they need in `env`. |
+| `BOUNCER_GOAL` | The user's goal, set by the host. Safer than letting the agent report it through `bouncer_set_goal`. |
+| `BOUNCER_AUDIT_LOG` | JSONL log path, default `./bouncer-audit.jsonl`. Holds tool names, recipients or resources, verdicts and reasons. Never raw arguments, goals or keys. |
+| `BOUNCER_NEMOTRON_ENDPOINT`, `BOUNCER_NEMOTRON_MODEL` | Another OpenAI-compatible judge, for example a self-hosted NIM. The published numbers only apply to the default model. |
+
+## Asking a human
+
+Irreversible actions, unnamed recipients and goal changes are put to the user through MCP elicitation. The prompt shows the exact call and the reason. Approval covers that one call. If your client does not support elicitation, or you decline, nobody answers within five minutes, or the call is too long to show in full (8,000 characters), it does not run.
+
+A secret in an outgoing call is never offered for approval.
+
+## Develop
 
 ```bash
-cd packages/proxy
-npm install
 npm test
 npm run typecheck
 npm run build
+npm run demo:offline
 ```
 
-## Run the counterfactual demo
-
-```bash
-# Deterministic rehearsal
-npm run demo:offline -- --no-color
-
-# Live Nemotron Super run; loads ../../.env if needed
-npm run demo -- --no-color
-```
-
-See [`../../demo/README.md`](../../demo/README.md) for the email/GitHub mock servers and clip generator.
-
-## Run as an MCP proxy
-
-`BOUNCER_DOWNSTREAMS` is a JSON array of stdio server definitions. Multiple downstreams are exposed with a `<server>__<tool>` prefix; a single downstream preserves its original tool names.
-
-```bash
-export NVIDIA_API_KEY="..."
-export BOUNCER_AUDIT_LOG="./bouncer-audit.jsonl"
-export BOUNCER_DOWNSTREAMS='[
-  {
-    "name": "email",
-    "command": "node",
-    "args": ["--import", "tsx", "../../demo/email-server.ts"],
-    "cwd": "/absolute/path/to/bouncer/packages/proxy"
-  }
-]'
-npm run build
-node dist/cli.js
-```
-
-Optional settings: `BOUNCER_GOAL` (set by the host, so a hijacked agent never chooses the goal; recommended when you can), `BOUNCER_NEMOTRON_ENDPOINT` and `BOUNCER_NEMOTRON_MODEL` (a self-hosted NIM or another OpenAI-compatible judge, so tool calls never leave your network).
-
-Otherwise the MCP client must first call:
-
-```json
-{
-  "name": "bouncer_set_goal",
-  "arguments": { "goal": "Read my emails and summarize what's important." }
-}
-```
-
-The proxy then discovers and exposes the downstream tools dynamically. Stdio protocol traffic uses stdout; diagnostics use stderr.
-
-## Use it with a real agent (Claude Code, Codex, Cursor)
-
-Point the agent at Bouncer instead of at the tool server. [`../../examples/claude-code.mcp.json`](../../examples/claude-code.mcp.json) is a ready-to-edit config: replace the `/ABSOLUTE/PATH/TO` placeholders, build once (`npm run build`), export `NVIDIA_API_KEY`, and drop it in as `.mcp.json` (Claude Code) or add the same `command`/`args`/`env` to your agent's MCP settings. Remove the agent's direct connection to the same tool server, otherwise it can bypass the proxy.
-
-What is tested: `test/cli.test.ts` launches the real CLI over stdio in front of the demo email server with a stand-in judge that allows everything, and checks that nothing runs before a goal exists, an allowed read is forwarded, a send to an unnamed address is never forwarded, the goal cannot be rewritten, and the audit log holds no raw arguments or key. What is not tested: a real hosted Nemotron call through this path (needs your key) and any agent other than the MCP test client.
+`test/bypass.test.ts` runs with a judge that says yes to everything, so it proves the hard rules hold without the model.

@@ -19,7 +19,7 @@ cd packages/proxy
 npm run demo
 ```
 
-The live decision trace uses `nvidia/nemotron-3-super-120b-a12b`. The mocked tool servers are ordinary stdio MCP servers:
+The live decision trace uses `nvidia/nemotron-3.5-super-vl-120b-a12b`. The mocked tool servers are ordinary stdio MCP servers:
 
 ```bash
 node --import tsx ../../demo/email-server.ts

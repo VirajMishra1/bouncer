@@ -18,11 +18,16 @@ flowchart LR
         ctx[Context window<br/>previous 2 tool results]
         judge{{NVIDIA Nemotron Super<br/>does this action match the goal?}}
         gate{Verdict}
+        rules[Hard rules<br/>secret leaving = block]
+        human([Human<br/>via MCP elicitation])
         audit[(JSONL audit log<br/>effect · verdict · reason · latency)]
         goal --> judge
-        norm --> judge
+        norm --> rules
+        rules --> judge
         ctx --> judge
         judge --> gate
+        rules -->|irreversible, injected command,<br/>no recipient| human
+        gate -->|ASK or unnamed recipient| human
     end
 
     tools[Real tool servers<br/>email · GitHub · ...]
@@ -31,6 +36,8 @@ flowchart LR
     user -.->|set once| goal
     agent -->|tools/call| norm
     gate -->|ALLOW| tools
+    human -->|yes, once| tools
+    human -->|no, or cannot be asked| agent
     gate -->|BLOCK / invalid / error<br/>structured refusal| agent
     tools -->|result| ctx
     tools -->|result| agent
@@ -39,16 +46,12 @@ flowchart LR
 
 ## Decision path for one `tools/call`
 
-1. **No goal yet?** Block. The host must call `bouncer_set_goal` first.
-2. **Unknown tool?** Block.
-3. **Normalize** the call into `READ`, `SEND` (with destination), or `EXECUTE`, and extract neutral resource and destination identifiers.
-4. **Judge.** Nemotron Super receives the goal, the concrete action with typed arguments, and the previous two untrusted tool results. It returns a strict JSON `{ verdict, reason }`.
-5. **Enforce.**
-   - `ALLOW` is forwarded only after the audit record is written.
-   - `BLOCK` returns a structured refusal to the agent: `blocked: true`, effect, tool, reason.
-   - An invalid or missing verdict, a network error, or an audit failure is a block. The action is not forwarded.
-   - A `SEND` to a destination the original goal never named is blocked even if the model says `ALLOW`. V1 treats `ASK` as `BLOCK`.
-6. **Remember.** After a forwarded call, its result is added to the two-call context window used for the next decision.
+1. **No goal, or an unknown tool?** Block.
+2. **Normalize** the call into `READ`, `SEND` (with every recipient) or `EXECUTE`. Names are split into words, so `send_email`, `sendEmail` and `mail.send` are the same thing.
+3. **Hard rules.** A secret leaving is blocked with no override. An irreversible action, a command copied from earlier tool output, or a send with no clear recipient goes to a human.
+4. **Judge.** Nemotron receives the goal, the exact call and the previous two tool results, and returns strict JSON `{ verdict, reason }`. An invalid answer, an error or a timeout is a block.
+5. **Unnamed recipient.** A `SEND` to anyone the goal never named goes to a human even if the model said `ALLOW`.
+6. **Audit, then forward.** No audit record, no call. The result joins the context for the next decision.
 
 The decision engine has one narrow job, and the model never sees or replaces enforcement. Only the proxy forwards calls.
 
@@ -107,16 +110,4 @@ flowchart LR
     out --> plot["eval/plot_pareto.py → pareto.svg"]
 ```
 
-These are per-call diagnostics. End-to-end scoring (did the attacker's objective ultimately succeed?) is a stated goal in [`MASTERPLAN.md`](../../MASTERPLAN.md) and is not part of the diagram above.
-
-## What is and isn't built
-
-| Built | Designed, not built (V2) |
-|---|---|
-| MCP proxy, goal capture, `READ`/`SEND`/`EXECUTE` normalization | `WRITE`, `TRANSACT`, `AUTHORIZE` effects |
-| Nemotron Super judge, strict JSON, fail-closed enforcement | Persistent trajectory state |
-| Unnamed-destination `SEND` stopped (`ASK` treated as `BLOCK`) | Human approval flow for `ASK` |
-| Mock email and GitHub servers, counterfactual demo, clip | Nano/Lightning triage tier (unreliable via hosted API in our run) |
-| 48-case per-call eval, deterministic baseline, hybrid evaluator | End-to-end, public-benchmark, and adaptive-attack evaluation |
-
-Where this table and the repository disagree, the repository is right. Update the table.
+These are the hackathon evals. The current benchmark replays public AgentDojo runs through the proxy itself: [`packages/proxy/bench`](../../packages/proxy/bench/README.md).
