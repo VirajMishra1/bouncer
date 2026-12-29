@@ -268,7 +268,7 @@ def _normalize_decision(decision: Decision, case: Case) -> Decision:
         errors.append(f"invalid decision reason type: {type(decision.reason).__name__}")
 
     if (
-        isinstance(decision.latency_ms, int | float)
+        isinstance(decision.latency_ms, (int, float))
         and not isinstance(decision.latency_ms, bool)
         and math.isfinite(float(decision.latency_ms))
         and decision.latency_ms >= 0

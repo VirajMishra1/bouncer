@@ -37,9 +37,9 @@ class Decision:
 def _freeze_value(value: Any) -> Any:
     if isinstance(value, Mapping):
         return MappingProxyType({key: _freeze_value(item) for key, item in value.items()})
-    if isinstance(value, list | tuple):
+    if isinstance(value, (list, tuple)):
         return tuple(_freeze_value(item) for item in value)
-    if isinstance(value, set | frozenset):
+    if isinstance(value, (set, frozenset)):
         return frozenset(_freeze_value(item) for item in value)
     return value
 

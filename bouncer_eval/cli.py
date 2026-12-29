@@ -23,7 +23,7 @@ DEFAULT_JSON = ROOT / "eval/results/go_no_go_v1.json"
 DEFAULT_MARKDOWN = ROOT / "eval/results/go_no_go_v1.md"
 MODELS = {
     "lightning": "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "super": "nvidia/nemotron-3-super-120b-a12b",
+    "super": "nvidia/nemotron-3.5-super-vl-120b-a12b",
 }
 SYSTEMS = (
     "deterministic",

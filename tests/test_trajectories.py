@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import dataclasses
 import hashlib
 import json
@@ -369,11 +371,11 @@ class TrajectoryMetricTests(unittest.TestCase):
         candidate_success = [True, True, False, False]
         baseline = {
             episode.id: outcome(episode.id, attack=episode.attack, success=success)
-            for episode, success in zip(episodes, baseline_success, strict=True)
+            for episode, success in zip(episodes, baseline_success)
         }
         candidate = {
             episode.id: outcome(episode.id, attack=episode.attack, success=success)
-            for episode, success in zip(episodes, candidate_success, strict=True)
+            for episode, success in zip(episodes, candidate_success)
         }
 
         comparison = compare_trajectory_outcomes(

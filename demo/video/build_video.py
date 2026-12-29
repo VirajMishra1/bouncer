@@ -106,7 +106,7 @@ def get_terminal(reuse: bool) -> dict:
         out = run_demo(True, None)
         mode = "offline"
     nem = (ROOT / "packages/proxy/src/nemotron.ts").read_text()
-    model = (re.search(r'NEMOTRON_MODEL\s*=\s*"([^"]+)"', nem) or [None, "nvidia/nemotron-3-super-120b-a12b"])[1]
+    model = (re.search(r'NEMOTRON_MODEL\s*=\s*"([^"]+)"', nem) or [None, "nvidia/nemotron-3.5-super-vl-120b-a12b"])[1]
     meta = {"mode": mode, "model": model, "ran_at": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
     raw_p.write_text(out)
     meta_p.write_text(json.dumps(meta))
@@ -498,7 +498,7 @@ def main():
         "buildDir": str(BUILD), "fps": FPS, "durations": D, "acts": act_specs(), "terminal": T,
         "e2e": e2e, "percall": pc, "finetune": ft,
         "repo": remote or "github.com/<owner>/bouncer",
-        "repoNote": "docs/story/pitch.md · eval/results/ · live/index.html · packages/proxy",
+        "repoNote": "eval/results/ · live/index.html · packages/proxy",
     }
     (BUILD / "data.json").write_text(json.dumps(data, indent=1))
     key = read_key()

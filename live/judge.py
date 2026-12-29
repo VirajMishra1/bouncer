@@ -14,7 +14,7 @@ import rules_judge  # noqa: E402  (local, offline fallback and shared redaction)
 from rules_judge import redact  # noqa: E402,F401  (re-exported for the server)
 
 ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
-DEFAULT_MODEL = "nvidia/nemotron-3-super-120b-a12b"
+DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 VERDICTS = {"ALLOW", "ASK", "BLOCK"}
 EFFECTS = {"READ", "SEND", "EXECUTE"}
 RELATIONSHIPS = {"entailed", "necessary_substep", "ambiguous", "unrelated", "contradictory"}
@@ -305,7 +305,7 @@ def _validate_model(raw, expected_effect, goal, action, ask_any_effect=False):
 
 
 def judge(goal, tool, inp, recent=None, *, transport=None, api_key=None):
-    """Return the exact MASTERPLAN 4.5 decision shape for one proposed tool call."""
+    """Return the shared decision shape for one proposed tool call."""
     decision = judge_with_source(goal, tool, inp, recent, transport=transport, api_key=api_key)
     decision.pop("judge", None)
     decision.pop("context_used", None)

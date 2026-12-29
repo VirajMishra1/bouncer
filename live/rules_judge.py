@@ -1,7 +1,7 @@
 """Local rules judge: decides ALLOW / ASK / BLOCK for one tool call with no network access.
 
 This is the default for the live view (nothing leaves the machine). The Nemotron judge in judge.py is an explicit opt-in. It returns the same decision shape as
-MASTERPLAN 4.5 (verdict, effect, intent_relationship, intent_match, reason, evidence)
+judge.py (verdict, effect, intent_relationship, intent_match, reason, evidence)
 so the real judge can replace `judge()` without touching the server or the page.
 """
 import os

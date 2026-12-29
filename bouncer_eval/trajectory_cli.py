@@ -33,7 +33,7 @@ DEFAULT_JSON = ROOT / "eval/results/trajectory_deterministic.json"
 DEFAULT_MARKDOWN = ROOT / "eval/results/trajectory_deterministic.md"
 
 
-SUPER_MODEL = "nvidia/nemotron-3-super-120b-a12b"
+SUPER_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 OFFLINE_SYSTEMS = ("deterministic", "text-rules", "no-defense")
 LIVE_SYSTEMS = ("super", "bouncer", "bouncer-text", "overseer", "overseer-hybrid")
 SYSTEMS = OFFLINE_SYSTEMS + LIVE_SYSTEMS

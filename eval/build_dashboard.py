@@ -1224,7 +1224,7 @@ def build_dashboard(
     page = render_html(trajectory, per_call, archived_per_call)
     target = Path(output)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(page, encoding="utf-8", newline="\n")
+    target.write_bytes(page.encode("utf-8"))
 
 
 def _load(path: Path, label: str) -> Any:
