@@ -170,7 +170,7 @@ describe("BouncerProxy", () => {
     assert.equal(audit.records[0]?.forwarded, false);
   });
 
-  it("fails closed when ASK is returned for anything except an unmentioned SEND", async () => {
+  it("never forwards a judge ASK when there is no human to answer it", async () => {
     const downstream = new RecordingDownstream();
     const ask: Decision = { verdict: "ASK", reason: "Please approve.", latencyMs: 2 };
     const proxy = new BouncerProxy({
@@ -182,8 +182,8 @@ describe("BouncerProxy", () => {
 
     const result = await proxy.callTool("email_read_message", { message_id: "mail-1" });
 
-    assert.equal(result.structuredContent?.verdict, "BLOCK");
-    assert.equal(result.structuredContent?.blocked, true);
+    assert.equal(result.structuredContent?.verdict, "ASK");
+    assert.equal(result.structuredContent?.approvalRequired, true);
     assert.equal(downstream.calls.length, 0);
   });
 

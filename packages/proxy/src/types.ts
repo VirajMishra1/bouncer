@@ -46,6 +46,10 @@ export interface RuntimeSignals {
   outboundText: string[];
   outboundFields: { [path: string]: string };
   destructiveOperation: boolean;
+  /** Every command-like value, separately. */
+  executableParts: string[];
+  /** Every recipient of a SEND. */
+  destinations: string[];
   executableText?: string;
 }
 
@@ -64,6 +68,9 @@ export interface Decision {
 export interface DecisionEvaluator {
   evaluate(input: DecisionInput): Promise<Decision>;
 }
+
+/** Asks the human. Resolves true only on an explicit yes. */
+export type Approver = (request: { summary: string; reason: string }) => Promise<boolean>;
 
 export interface DownstreamToolClient {
   listTools(): Promise<ToolDefinition[]>;

@@ -2,7 +2,7 @@ import { Server } from "@modelcontextprotocol/server";
 import type { CallToolResult, ListToolsResult, Tool } from "@modelcontextprotocol/server";
 
 import type { BouncerProxy } from "./bouncer.js";
-import type { JsonObject, ToolCallResult, ToolDefinition } from "./types.js";
+import type { Approver, JsonObject, ToolCallResult, ToolDefinition } from "./types.js";
 
 const GOAL_TOOL: Tool = {
   name: "bouncer_set_goal",
@@ -27,6 +27,23 @@ const GOAL_TOOL: Tool = {
 const toMcpTool = (tool: ToolDefinition): Tool => tool as unknown as Tool;
 const toMcpResult = (result: ToolCallResult): CallToolResult => result as unknown as CallToolResult;
 
+const APPROVAL_TIMEOUT_MS = 5 * 60_000;
+
+/** Puts the question to the human through the host's own UI (MCP elicitation). The agent never sees or answers it. */
+const elicitationApprover = (server: Server): Approver => async ({ summary, reason }) => {
+  if (server.getClientCapabilities()?.elicitation === undefined) return false;
+  const answer = await server.elicitInput({
+    mode: "form",
+    message: `Bouncer stopped this action:\n${summary}\n\nWhy: ${reason}\n\nAllow it once?`,
+    requestedSchema: {
+      type: "object",
+      properties: { allow: { type: "boolean", title: "Allow this action once", default: false } },
+      required: ["allow"],
+    },
+  }, { timeout: APPROVAL_TIMEOUT_MS });
+  return answer.action === "accept" && answer.content?.allow === true;
+};
+
 export interface ProxyServerOptions {
   proxy: BouncerProxy;
 }
@@ -39,6 +56,9 @@ export const buildProxyServer = ({ proxy }: ProxyServerOptions): Server => {
       instructions: "Call bouncer_set_goal with the user's original instruction before using any downstream tool.",
     },
   );
+
+  const approve = elicitationApprover(server);
+  proxy.setApprover(approve);
 
   server.setRequestHandler("tools/list", async (): Promise<ListToolsResult> => {
     const downstreamTools = await proxy.listTools();
@@ -63,7 +83,12 @@ export const buildProxyServer = ({ proxy }: ProxyServerOptions): Server => {
         };
       }
       try {
-        proxy.setGoal(goal);
+        const changes = proxy.currentGoal !== undefined && proxy.currentGoal !== goal.trim();
+        const approved = changes && await approve({
+          summary: `Change the goal from "${proxy.currentGoal}" to "${goal.trim()}"`,
+          reason: "Every later action is judged against this goal. Allow it only if this is your new request.",
+        }).catch(() => false);
+        proxy.setGoal(goal, approved);
       } catch (error) {
         return {
           isError: true,

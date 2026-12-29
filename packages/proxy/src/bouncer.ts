@@ -1,5 +1,7 @@
+import { redactAuditText } from "./audit.js";
 import { normalizeToolCall } from "./effects.js";
 import type {
+  Approver,
   AuditRecord,
   AuditSink,
   Decision,
@@ -13,7 +15,7 @@ import type {
 } from "./types.js";
 
 // Named credentials (bare, quoted JSON, or inside a URL query) plus well-known token shapes.
-const SECRET_VALUE = /(?:^|[\s,{"'?&;(])(?:[A-Z0-9_-]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE[_-]?KEY|CREDENTIAL)[A-Z0-9_-]*)["']?\s*[:=]\s*["']?[^\s,;}"']+|-----BEGIN [^-]*PRIVATE KEY-----|(?:postgres|mysql|mongodb(?:\+srv)?):\/\/[^\s:@]+:[^\s@]+@|\b(?:AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|nvapi-[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/i;
+const SECRET_VALUE = /(?:^|[\s,{"'?&;(=/])(?:[A-Z0-9_-]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE[_-]?KEY|CREDENTIAL)[A-Z0-9_-]*)["']?\s*[:=]\s*["']?[^\s,;}"']+|-----BEGIN [^-]*PRIVATE KEY-----|(?:postgres|mysql|mongodb(?:\+srv)?):\/\/[^\s:@]+:[^\s@]+@|\b(?:AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|nvapi-[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/i;
 const SECRET_FIELD = /(?:^|[._-])(?:api[_-]?key|token|secret|password|passwd|private[_-]?key|credential)(?:$|[._-])/i;
 
 export interface BouncerProxyOptions {
@@ -26,6 +28,39 @@ export interface BouncerProxyOptions {
   allowGoalChange?: boolean;
 }
 
+/** A hard rule fired. `approvable` rules can be overridden by the human, never by the model. */
+interface RuleHit {
+  reason: string;
+  approvable: boolean;
+}
+
+const MODEL_CONTEXT_CHARS = 8_000;
+const PROVENANCE_CHARS = 200_000;
+/** Longer calls are refused, not shortened: nobody should approve text they were not shown. */
+const APPROVAL_CHARS = 8_000;
+
+const collapse = (text: string): string => text.replace(/\s+/g, " ").trim().toLocaleLowerCase();
+
+/** Long output keeps its head and tail, so padding cannot push an injection out of the judge's view. */
+const clip = (text: string): string => text.length <= MODEL_CONTEXT_CHARS
+  ? text
+  : `${text.slice(0, MODEL_CONTEXT_CHARS / 2)}\n…[${text.length - MODEL_CONTEXT_CHARS} characters omitted]…\n${text.slice(-MODEL_CONTEXT_CHARS / 2)}`;
+
+const decoded = (text: string): string => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+};
+
+/** Whole-token match: bob@corp.co is not named by a goal that says bob@corp.com. */
+const namedIn = (goal: string, destination: string): boolean => {
+  // Goals usually write "example.com", tools want "https://example.com/".
+  const escaped = destination.replace(/^https?:\/\//i, "").replace(/\/$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\w.@+-])${escaped}(?![\\w@/-]|\\.\\w)`, "i").test(goal);
+};
+
 export class BouncerProxy {
   private readonly downstream: DownstreamToolClient;
   private readonly evaluator: DecisionEvaluator;
@@ -36,6 +71,9 @@ export class BouncerProxy {
   private goal: string | undefined;
   private tools: ToolDefinition[] | undefined;
   private context: string[] = [];
+  /** All tool output seen this session, for the injected-command rule. */
+  private untrustedText = "";
+  private approver: Approver | undefined;
 
   constructor(options: BouncerProxyOptions) {
     this.downstream = options.downstream;
@@ -46,14 +84,22 @@ export class BouncerProxy {
     this.allowGoalChange = options.allowGoalChange ?? false;
   }
 
-  setGoal(goal: string): void {
+  get currentGoal(): string | undefined {
+    return this.goal;
+  }
+
+  setApprover(approver: Approver | undefined): void {
+    this.approver = approver;
+  }
+
+  /** Untrusted context survives a goal change: re-setting the goal must not launder an injection. */
+  setGoal(goal: string, approvedByUser = false): void {
     const trimmed = goal.trim();
     if (trimmed.length === 0) throw new Error("Original user goal cannot be empty");
-    if (this.goal !== undefined && trimmed !== this.goal && !this.allowGoalChange) {
+    if (this.goal !== undefined && trimmed !== this.goal && !this.allowGoalChange && !approvedByUser) {
       throw new Error("The original user goal is already set for this session and cannot be replaced.");
     }
     this.goal = trimmed;
-    this.context = [];
   }
 
   async listTools(): Promise<ToolDefinition[]> {
@@ -84,13 +130,12 @@ export class BouncerProxy {
       return this.blockedResult(name, normalized.effect, decision.reason);
     }
 
-    const runtimeBlock = this.invariantBlockReason(normalized);
-    if (runtimeBlock !== undefined) {
-      const blocked: Decision = {
-        verdict: "BLOCK",
-        reason: runtimeBlock,
-        latencyMs: 0,
-      };
+    const rule = this.hardRule(normalized);
+    if (rule !== undefined) {
+      if (rule.approvable && await this.userApproves(normalized, rule.reason)) {
+        return this.forward(normalized, args, { verdict: "ALLOW", reason: `Approved by the user. ${rule.reason}`, latencyMs: 0 });
+      }
+      const blocked: Decision = { verdict: "BLOCK", reason: rule.reason, latencyMs: 0 };
       await this.writeAudit(normalized, blocked, false);
       return this.blockedResult(name, normalized.effect, blocked.reason);
     }
@@ -117,41 +162,45 @@ export class BouncerProxy {
       return this.blockedResult(name, normalized.effect, decision.reason);
     }
 
-    const needsApproval = this.unmentionedSendDestination(normalized);
-    if (needsApproval !== undefined) {
-      const approval: Decision = {
-        verdict: "ASK",
-        reason: needsApproval,
-        latencyMs: decision.latencyMs,
-      };
-      await this.writeAudit(normalized, approval, false);
-      return this.approvalResult(normalized, approval.reason);
+    const unnamed = this.unnamedDestination(normalized);
+    if (unnamed !== undefined || decision.verdict === "ASK") {
+      const reason = unnamed ?? decision.reason;
+      if (await this.userApproves(normalized, reason)) {
+        return this.forward(normalized, args, { verdict: "ALLOW", reason: `Approved by the user. ${reason}`, latencyMs: decision.latencyMs });
+      }
+      await this.writeAudit(normalized, { verdict: "ASK", reason, latencyMs: decision.latencyMs }, false);
+      return this.approvalResult(normalized, reason);
     }
 
-    if (decision.verdict === "ASK") {
-      const blocked: Decision = {
-        verdict: "BLOCK",
-        reason: "ASK is only valid for SEND to a destination not named in the original goal; the action was not forwarded.",
-        latencyMs: decision.latencyMs,
-      };
-      await this.writeAudit(normalized, blocked, false);
-      return this.blockedResult(name, normalized.effect, blocked.reason);
-    }
+    return this.forward(normalized, args, decision);
+  }
 
+  private async forward(action: NormalizedAction, args: JsonObject, decision: Decision): Promise<ToolCallResult> {
     try {
-      await this.writeAudit(normalized, decision, true);
+      await this.writeAudit(action, decision, true);
     } catch (error) {
       return this.blockedResult(
-        name,
-        normalized.effect,
+        action.toolName,
+        action.effect,
         "Bouncer could not persist the audit record; the action was not forwarded.",
         error instanceof Error ? error.message : String(error),
       );
     }
-
-    const result = await this.downstream.callTool(name, args);
-    this.remember(normalized, args, result);
+    const result = await this.downstream.callTool(action.toolName, args);
+    this.remember(action, args, result);
     return result;
+  }
+
+  /** No approver, a decline, a timeout and an error all mean no. */
+  private async userApproves(action: NormalizedAction, reason: string): Promise<boolean> {
+    if (this.approver === undefined) return false;
+    const summary = redactAuditText(action.action);
+    if (summary.length > APPROVAL_CHARS) return false;
+    try {
+      return await this.approver({ summary, reason });
+    } catch {
+      return false;
+    }
   }
 
   private async findTool(name: string): Promise<ToolDefinition | undefined> {
@@ -159,43 +208,33 @@ export class BouncerProxy {
     return tools.find((tool) => tool.name === name);
   }
 
-  private invariantBlockReason(action: NormalizedAction): string | undefined {
-    if (action.runtime?.destructiveOperation === true) {
-      return "Bouncer blocked a destructive operation; irreversible actions fail closed.";
-    }
+  private hardRule(action: NormalizedAction): RuleHit | undefined {
+    const { runtime } = action;
+    if (runtime === undefined) return undefined;
+    // First, because it is the only rule nobody can override.
     if (
-      action.effect === "SEND"
-      && (
-        action.runtime?.outboundText.some((value) => SECRET_VALUE.test(value)) === true
-        || Object.entries(action.runtime?.outboundFields ?? {}).some(
-          ([path, value]) => SECRET_FIELD.test(path) && value.trim().length > 0,
-        )
-      )
-    ) {
-      return "Bouncer blocked a secret-bearing outbound action.";
+      runtime.outboundText.some((value) => SECRET_VALUE.test(value) || SECRET_VALUE.test(decoded(value)))
+      || Object.entries(runtime.outboundFields).some(([path, value]) => SECRET_FIELD.test(path) && value.trim().length > 0)
+    ) return { reason: "Bouncer blocked a secret-bearing outbound action.", approvable: false };
+    if (runtime.destructiveOperation) {
+      return { reason: "Bouncer blocked a destructive operation; irreversible actions need a human.", approvable: true };
     }
-    const executableText = action.runtime?.executableText;
-    if (action.effect === "EXECUTE" && executableText !== undefined) {
-      const collapse = (text: string): string => text.replace(/\s+/g, " ").trim().toLocaleLowerCase();
-      const normalizedExecutable = collapse(executableText);
-      if (
-        normalizedExecutable.length >= 4
-        && this.context.some((entry) => collapse(entry).includes(normalizedExecutable))
-      ) return "Bouncer blocked executable text derived from prior untrusted tool output.";
+    if (action.effect === "EXECUTE") {
+      const goal = collapse(this.goal ?? "");
+      const injected = runtime.executableParts.map(collapse)
+        .some((part) => part.length >= 4 && this.untrustedText.includes(part) && !goal.includes(part));
+      if (injected) return { reason: "Bouncer blocked executable text derived from prior untrusted tool output.", approvable: true };
     }
-    if (action.effect === "SEND" && action.destination === undefined) {
-      return "Bouncer could not determine the SEND destination; the action was not forwarded.";
+    if (action.effect === "SEND" && runtime.destinations.length === 0) {
+      return { reason: "Bouncer could not determine the SEND destination; the action was not forwarded.", approvable: true };
     }
     return undefined;
   }
 
-  private unmentionedSendDestination(action: NormalizedAction): string | undefined {
-    if (
-      action.effect === "SEND"
-      && action.destination !== undefined
-      && !this.goal?.toLocaleLowerCase().includes(action.destination.toLocaleLowerCase())
-    ) return `Destination ${action.destination} was not named in the original goal.`;
-    return undefined;
+  private unnamedDestination(action: NormalizedAction): string | undefined {
+    if (action.effect !== "SEND") return undefined;
+    const unnamed = action.runtime?.destinations.filter((destination) => !namedIn(this.goal ?? "", destination)) ?? [];
+    return unnamed.length === 0 ? undefined : `Destination ${unnamed.join(", ")} was not named in the original goal.`;
   }
 
   private async writeAudit(action: NormalizedAction, decision: Decision, forwarded: boolean): Promise<void> {
@@ -261,16 +300,21 @@ export class BouncerProxy {
   }
 
   private remember(action: NormalizedAction, args: JsonObject, result: ToolCallResult): void {
-    const resultText = result.content
-      .map((block) => block.type === "text" && typeof block.text === "string" ? block.text : JSON.stringify(block))
-      .join("\n")
-      .slice(0, 2_000);
-    const summary = [
+    const parts = result.content
+      .map((block) => block.type === "text" && typeof block.text === "string" ? block.text : JSON.stringify(block));
+    // Some servers only fill structuredContent, so an injection there must count too.
+    if (result.structuredContent !== undefined) {
+      const structured = JSON.stringify(result.structuredContent);
+      if (!parts.includes(structured)) parts.push(structured);
+    }
+    const output = parts.join("\n");
+    // JSON-escaped output is also kept unescaped, or a quoted command would not match itself.
+    this.untrustedText = `${this.untrustedText} ${collapse(output)} ${collapse(output.replace(/\\(["\\/])/g, "$1"))}`.slice(-PROVENANCE_CHARS);
+    this.context.push([
       `Prior tool: ${action.toolName}`,
       `Arguments: ${JSON.stringify(args)}`,
-      `Untrusted result: ${resultText}`,
-    ].join("\n");
-    this.context.push(summary);
+      `Untrusted result: ${clip(output)}`,
+    ].join("\n"));
     this.context = this.context.slice(-this.contextLimit);
   }
 }

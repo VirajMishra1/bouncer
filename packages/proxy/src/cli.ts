@@ -27,11 +27,18 @@ const parseDownstreams = (raw: string | undefined): StdioDownstreamConfig[] => {
     if (rawEntry.args !== undefined && (!Array.isArray(rawEntry.args) || !rawEntry.args.every((arg) => typeof arg === "string"))) {
       throw new Error(`BOUNCER_DOWNSTREAMS[${index}].args must be a string array`);
     }
+    if (rawEntry.env !== undefined && (
+      typeof rawEntry.env !== "object" || rawEntry.env === null || Array.isArray(rawEntry.env)
+      || !Object.values(rawEntry.env).every((item) => typeof item === "string")
+    )) {
+      throw new Error(`BOUNCER_DOWNSTREAMS[${index}].env must map names to strings`);
+    }
     return {
       name: rawEntry.name,
       command: rawEntry.command,
       ...(rawEntry.args === undefined ? {} : { args: rawEntry.args as string[] }),
       ...(typeof rawEntry.cwd === "string" ? { cwd: rawEntry.cwd } : {}),
+      ...(rawEntry.env === undefined ? {} : { env: rawEntry.env as Record<string, string> }),
     };
   });
 };
