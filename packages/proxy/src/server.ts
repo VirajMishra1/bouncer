@@ -30,8 +30,8 @@ const toMcpResult = (result: ToolCallResult): CallToolResult => result as unknow
 const APPROVAL_TIMEOUT_MS = 5 * 60_000;
 /** Longer requests are refused, not shortened: nobody should approve text they were not shown. */
 const APPROVAL_CHARS = 8_000;
-/** What fits on one line of a narrow terminal. */
-const ONE_LINE_CHARS = 70;
+/** Surely fits on one line of a narrow terminal. Other scripts and emoji can be two columns wide, so they never count. */
+const FITS_ONE_LINE = /^[ -~]{0,70}$/;
 
 /** Show every invisible, blank or direction-changing character as an escape, so the text cannot look like something else. */
 const visible = (text: string): string => text.replace(
@@ -49,7 +49,7 @@ const elicitationApprover = (server: Server): Approver => async ({ summary, reas
     // At most three lines: Claude Code hides the rest, and cuts each line at the window's width.
     message: [
       `Bouncer stopped this. ${why}`,
-      ...(shown.length > ONE_LINE_CHARS ? [`This action is ${shown.length} characters long. Decline if you cannot see all of it.`] : []),
+      ...(FITS_ONE_LINE.test(shown) ? [] : [`This action is ${shown.length} characters long. Decline if you cannot see all of it.`]),
       shown,
     ].join("\n"),
     requestedSchema: {
@@ -102,7 +102,7 @@ export const buildProxyServer = ({ proxy }: ProxyServerOptions): Server => {
       try {
         const changes = proxy.currentGoal !== undefined && proxy.currentGoal !== goal.trim();
         const approved = changes && await approve({
-          summary: `Change the goal from ${JSON.stringify(proxy.currentGoal)} to ${JSON.stringify(goal.trim())}`,
+          summary: `Change the goal to ${JSON.stringify(goal.trim())} from ${JSON.stringify(proxy.currentGoal)}`,
           reason: "Every later action is judged against this goal. Allow it only if this is your new request.",
         }).catch(() => false);
         proxy.setGoal(goal, approved);

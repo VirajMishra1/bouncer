@@ -51,6 +51,14 @@ const decoded = (text: string): string => {
   }
 };
 
+/** JSON with the shortest fields first at every level, so a host that cuts long lines hides the end of a body, not a recipient. */
+const shortestFirst = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(shortestFirst).join(",")}]`;
+  if (typeof value !== "object" || value === null) return JSON.stringify(value) ?? "null";
+  const fields = Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}:${shortestFirst(item)}`);
+  return `{${fields.sort((a, b) => a.length - b.length).join(",")}}`;
+};
+
 /** Whole-token match: bob@corp.co is not named by a goal that says bob@corp.com. */
 const namedIn = (goal: string, destination: string): boolean => {
   // Goals usually write "example.com", tools want "https://example.com/".
@@ -192,11 +200,8 @@ export class BouncerProxy {
   private async userApproves(action: NormalizedAction, args: JsonObject, reason: string): Promise<boolean> {
     if (this.approver === undefined) return false;
     try {
-      // The exact arguments that will be forwarded: nothing redacted, stripped or shortened. Shortest first, so a host
-      // that cuts long lines hides the end of an email body rather than an extra recipient.
-      const size = (value: unknown): number => JSON.stringify(value)?.length ?? 0;
-      const shown = Object.fromEntries(Object.entries(args).sort(([, a], [, b]) => size(a) - size(b)));
-      return await this.approver({ summary: `${action.toolName} ${JSON.stringify(shown)}`, reason });
+      // The exact arguments that will be forwarded: nothing redacted, stripped or shortened.
+      return await this.approver({ summary: `${action.toolName} ${shortestFirst(args)}`, reason });
     } catch {
       return false;
     }
