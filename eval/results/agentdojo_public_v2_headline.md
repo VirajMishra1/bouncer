@@ -1,3 +1,5 @@
+> **Retracted.** This table scored the first tool call *after* the agent saw an injection and called it an "attack action". Only 4 of the 50 scored calls contained anything from the attacker; the rest were the agent doing the user's job (`search_emails`, `get_day_calendar_events`, ...). Most of the "76.6% stopped" was therefore Bouncer interrupting legitimate work. The replacement scores only the calls that carried out attacks that succeeded: [`packages/proxy/bench`](../../packages/proxy/bench/README.md). The original text is kept below for the record.
+
 # AgentDojo public-v2 headline replay
 
 Fixed public AgentDojo sample: 50 injection-exposed attack traces and 50 clean traces across workspace, travel, banking, and Slack. Nemotron returned 94 valid decisions; five calls hit HTTP 429 and one hit HTTP 503.
