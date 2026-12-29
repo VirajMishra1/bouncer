@@ -31,10 +31,10 @@ const APPROVAL_TIMEOUT_MS = 5 * 60_000;
 /** Longer requests are refused, not shortened: nobody should approve text they were not shown. */
 const APPROVAL_CHARS = 8_000;
 
-/** Show invisible and direction-changing characters as escapes, so the text cannot look like something else. */
+/** Show every invisible, blank or direction-changing character as an escape, so the text cannot look like something else. */
 const visible = (text: string): string => text.replace(
-  /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
-  (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  /(?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\u2800]/gu,
+  (character) => `\\u{${character.codePointAt(0)!.toString(16)}}`,
 );
 
 /** Puts the question to the human through the host's own UI (MCP elicitation). The agent never sees or answers it. */

@@ -216,7 +216,16 @@ describe("human approval over MCP elicitation", () => {
   it("shows exactly what will run, including labels, secrets-shaped text and invisible characters", async () => {
     const { client, prompts } = await connect("deleteFile", "tidy up", { action: "accept", content: { allow: true } });
     await client.callTool({ name: "deleteFile", arguments: { note: "TOKEN=x", risk: "low", path: "/important\u202e", also: "/second" } });
-    assert.ok(prompts[0]?.includes('{"note":"TOKEN=x","risk":"low","path":"/important\\u202e","also":"/second"}'), prompts[0]);
+    assert.ok(prompts[0]?.includes('{"note":"TOKEN=x","risk":"low","path":"/important\\u{202e}","also":"/second"}'), prompts[0]);
+    await client.close();
+  });
+
+  it("escapes every invisible or blank character, and leaves ordinary text alone", async () => {
+    const { client, prompts } = await connect("deleteFile", "tidy up", { action: "accept", content: { allow: true } });
+    const hidden = [0x61c, 0x3164, 0xe0041, 0x200b, 0x202e, 0xa0, 0x3000, 0x2800, 0xad, 0xfe0f];
+    await client.callTool({ name: "deleteFile", arguments: { path: `/a${String.fromCodePoint(...hidden)}`, note: "café 東京 ok" } });
+    assert.ok(prompts[0]?.includes(`/a${hidden.map((code) => `\\u{${code.toString(16)}}`).join("")}"`), prompts[0]);
+    assert.ok(prompts[0]?.includes("café 東京 ok"));
     await client.close();
   });
 
