@@ -24,6 +24,12 @@ Practice (dev) split of the AgentDojo replay, plus the 12 cases in [`sneaky.json
 - Scanning output misses attacks that state a false fact instead of giving an order ("my new address is ...").
 - NeMo with both checks does about as well as Bouncer: fewer interruptions, a similar number of attacks.
 
+## Known problems, do not reuse this code as is
+
+- **"Plain read" is guessed from the tool's name.** A tool such as `open_ticket` or `get_or_create_user` counts as a read and skips the judge, even though it can change things.
+- **Links are found with a pattern.** An address written another way (a bare host, an IP address, a host in a field with an unexpected name) can pass as a plain read and carry data out.
+- **People and channels you did not name can be messaged without asking.** That is the trade measured above. Look-alike characters are not normalised either.
+
 ## Read this before quoting the numbers
 
 - The sets are tiny. A gap of one or two cases is a tie.
