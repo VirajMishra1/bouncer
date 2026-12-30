@@ -191,7 +191,11 @@ export class BouncerProxy {
         error instanceof Error ? error.message : String(error),
       );
     }
-    const result = await this.downstream.callTool(action.toolName, args);
+    // An error message is written by the tool too, so it is remembered as untrusted like any other output.
+    const result = await this.downstream.callTool(action.toolName, args).catch((error: unknown): ToolCallResult => ({
+      isError: true,
+      content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+    }));
     this.remember(action, args, result);
     return result;
   }
