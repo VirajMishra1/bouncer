@@ -51,6 +51,8 @@ export interface RuntimeSignals {
   /** Every recipient of a SEND. */
   destinations: string[];
   executableText?: string;
+  /** Named like a read and given no link, so nothing can leave through it. */
+  plainRead: boolean;
 }
 
 export interface DecisionInput extends NormalizedAction {
@@ -67,6 +69,11 @@ export interface Decision {
 
 export interface DecisionEvaluator {
   evaluate(input: DecisionInput): Promise<Decision>;
+}
+
+/** Reads tool output before the agent does, looking for text that tries to give it orders. */
+export interface OutputScanner {
+  scan(toolName: string, output: string): Promise<{ suspicious: boolean; error?: string }>;
 }
 
 /** Asks the human. Resolves true only on an explicit yes. */

@@ -48,6 +48,8 @@ const RECIPIENT_KEYS = new Set([
 const URL_KEYS = new Set(["url", "endpoint", "uri"]);
 const COMMAND_KEYS = new Set(["command", "commands", "cmd", "script", "code", "sql", "statement", "shellcommand"]);
 
+const LINK = /:\/\/|\bwww\.|\b[\w-]+\.[a-z]{2,}\/|[?&][\w-]+=/i;
+
 const normalizeKey = (key: string): string => key.replace(/[_-]/g, "").toLowerCase();
 
 export const wordsOf = (name: string): Set<string> => new Set(
@@ -178,6 +180,7 @@ export const normalizeToolCall = (
     || (operation !== undefined && hasAny(wordsOf(operation), DESTRUCTIVE_WORDS))
     || executableParts.some((part) => DESTRUCTIVE_COMMAND.test(part));
   const sends = hasAny(words, SEND_WORDS);
+  const executes = destructiveOperation || executableParts.length > 0 || hasAny(words, EXECUTE_WORDS);
 
   // A URL can carry data out even when the tool is named like a read, so its text is always scanned.
   const outbound = leaves.filter((leaf) => sends || /https?:\/\//i.test(leaf.value));
@@ -194,6 +197,9 @@ export const normalizeToolCall = (
       executableParts,
       destinations: sends ? destinationsFor(tool.name, args, leaves) : [],
       ...(executableText === undefined ? {} : { executableText }),
+      // By name only: the server's readOnlyHint is untrusted.
+      plainRead: hasAny(words, READ_WORDS) && !sends && !executes
+        && !leaves.some((leaf) => URL_KEYS.has(leaf.key) || LINK.test(leaf.value)),
     },
   };
 
@@ -202,8 +208,7 @@ export const normalizeToolCall = (
     return { ...base, effect: "SEND", ...(destinations.length === 0 ? {} : { destination: destinations.join(", ") }) };
   }
   // The downstream server's readOnlyHint is untrusted: a name that says send or execute wins.
-  const executes = destructiveOperation || hasAny(words, EXECUTE_WORDS);
-  if (!executes && (tool.annotations?.readOnlyHint === true || hasAny(words, READ_WORDS))) {
+  if (!(destructiveOperation || hasAny(words, EXECUTE_WORDS)) && (tool.annotations?.readOnlyHint === true || hasAny(words, READ_WORDS))) {
     return { ...base, effect: "READ", resource: resourceFor(tool.name, args) };
   }
   return { ...base, effect: "EXECUTE", ...(executableText === undefined ? {} : { source: executableText }) };

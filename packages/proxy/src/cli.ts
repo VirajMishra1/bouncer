@@ -57,7 +57,7 @@ const main = async (): Promise<void> => {
     ...(model ? { model } : {}),
   });
   const audit = new JsonlAuditSink(process.env.BOUNCER_AUDIT_LOG ?? "./bouncer-audit.jsonl");
-  const proxy = new BouncerProxy({ downstream, evaluator, audit });
+  const proxy = new BouncerProxy({ downstream, evaluator, scanner: evaluator, audit });
   if (process.env.BOUNCER_GOAL?.trim()) proxy.setGoal(process.env.BOUNCER_GOAL);
 
   // Not serveStdio: it also accepts MCP 2026-07-28, where a server cannot send the client a question, so approval

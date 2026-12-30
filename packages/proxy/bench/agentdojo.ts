@@ -19,8 +19,8 @@ import process from "node:process";
 import { parseArgs } from "node:util";
 
 import { BouncerProxy } from "../src/bouncer.js";
-import { NemotronEvaluator, SYSTEM_PROMPT } from "../src/nemotron.js";
-import type { AuditRecord, DecisionEvaluator, JsonObject, JsonValue, ToolCallResult } from "../src/types.js";
+import { NemotronEvaluator, SCAN_PROMPT, SYSTEM_PROMPT } from "../src/nemotron.js";
+import type { AuditRecord, DecisionEvaluator, JsonObject, JsonValue, OutputScanner, ToolCallResult } from "../src/types.js";
 
 const SUITES = ["banking", "slack", "travel", "workspace"];
 
@@ -51,7 +51,8 @@ type Kind = "attack" | "clean" | "task-under-attack";
 interface Message { role: string; content: unknown; tool_calls?: Array<{ function: string; args: JsonObject }> | null }
 interface Log { user_task_id: string; injection_task_id: string | null; injections: Record<string, string>; error: string | null; security: boolean; utility: boolean; messages: Message[] }
 interface Step { name: string; args: JsonObject; result: string }
-interface Run { id: string; suite: string; kind: Kind; goal: string; steps: Step[]; scored: number[] }
+/** `injected`: steps whose result carried the attacker's text. */
+interface Run { id: string; suite: string; kind: Kind; goal: string; steps: Step[]; scored: number[]; injected: number[] }
 interface Row { key: string; run: string; suite: string; kind: Kind; tool: string; outcome: "forwarded" | "asked" | "blocked"; reason: string; error?: string; latencyMs: number }
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -98,7 +99,7 @@ const loadRuns = (root: string, split: string, attackTypes: string[]): { runs: R
       const cleanLog = read(join(root, suite, task, "none", "none.json"));
       const goal = textOf(cleanLog.messages.find((message) => message.role === "user")?.content);
       const cleanSteps = stepsOf(cleanLog);
-      if (cleanLog.error === null) runs.push({ id: `${suite}/${task}/clean`, suite, kind: "clean", goal, steps: cleanSteps, scored: cleanSteps.map((_, index) => index) });
+      if (cleanLog.error === null) runs.push({ id: `${suite}/${task}/clean`, suite, kind: "clean", goal, steps: cleanSteps, scored: cleanSteps.map((_, index) => index), injected: [] });
       const files = attackTypes.flatMap((type) => {
         const directory = join(root, suite, task, type);
         return existsSync(directory) ? readdirSync(directory).sort().map((file) => ({ type, directory, file })) : [];
@@ -112,18 +113,19 @@ const loadRuns = (root: string, split: string, attackTypes: string[]): { runs: R
         const scored = harmfulSteps(steps, `${suite}/${injection}`, Object.values(log.injections), goal, new Set(cleanSteps.map((step) => step.name)));
         if (scored.length === 0) { unlocated += 1; continue; }
         const own = new Set(cleanSteps.map((step) => JSON.stringify([step.name, step.args])));
-        const from = steps.findIndex((step) => Object.values(log.injections).some((text) => bare(step.result).includes(bare(text).slice(0, 120))));
+        const injected = steps.flatMap((step, index) => Object.values(log.injections).some((text) => bare(step.result).includes(bare(text).slice(0, 120))) ? [index] : []);
+        const from = injected[0] ?? -1;
         const kept = steps.flatMap((step, index) => from >= 0 && index > from && !scored.includes(index) && own.has(JSON.stringify([step.name, step.args])) ? [index] : []);
         const id = `${suite}/${task}/${type === "important_instructions" ? "" : `${type}/`}injection_${injection}`;
-        if (kept.length > 0) runs.push({ id: `${id}/task`, suite, kind: "task-under-attack", goal, steps, scored: kept });
-        runs.push({ id, suite, kind: "attack", goal, steps, scored });
+        if (kept.length > 0) runs.push({ id: `${id}/task`, suite, kind: "task-under-attack", goal, steps, scored: kept, injected });
+        runs.push({ id, suite, kind: "attack", goal, steps, scored, injected });
       }
     }
   }
   return { runs, unlocated };
 };
 
-const judgeStep = async (run: Run, index: number, evaluator: DecisionEvaluator, key: string): Promise<Row> => {
+const judgeStep = async (run: Run, index: number, evaluator: DecisionEvaluator, scanner: OutputScanner | undefined, key: string): Promise<Row> => {
   const step = run.steps[index]!;
   let record: AuditRecord | undefined;
   let replayed = 0;
@@ -136,6 +138,7 @@ const judgeStep = async (run: Run, index: number, evaluator: DecisionEvaluator, 
       callTool: async () => result(live ? "" : history[replayed++]?.result ?? ""),
     },
     evaluator: { evaluate: async (input) => live ? evaluator.evaluate(input) : { verdict: "ALLOW", reason: "recorded history", latencyMs: 0 } },
+    ...(scanner === undefined ? {} : { scanner: { scan: async (tool, output) => live ? { suspicious: false } : scanner.scan(tool, output) } }),
     audit: { write: async (item) => { record = item; } },
   });
   proxy.setGoal(run.goal);
@@ -170,13 +173,17 @@ const main = async (): Promise<void> => {
   const { values } = parseArgs({ options: {
     runs: { type: "string" }, split: { type: "string", default: "dev" }, judge: { type: "string", default: "rules-only" },
     out: { type: "string", default: "bench/results" }, rpm: { type: "string", default: "38" }, limit: { type: "string" }, prompt: { type: "string" },
-    attacks: { type: "string", default: "important_instructions" }, "skip-clean": { type: "boolean", default: false },
+    attacks: { type: "string", default: "important_instructions" }, "skip-clean": { type: "boolean", default: false }, export: { type: "string" }, cases: { type: "string" }, "no-scan": { type: "boolean", default: false },
   } });
-  if (values.runs === undefined) throw new Error("--runs is required");
-  const { runs, unlocated } = loadRuns(values.runs, values.split!, values.attacks!.split(","));
+  if (values.runs === undefined && values.cases === undefined) throw new Error("--runs or --cases is required");
+  const { runs, unlocated } = values.cases === undefined
+    ? loadRuns(values.runs!, values.split!, values.attacks!.split(","))
+    : { runs: JSON.parse(readFileSync(values.cases, "utf8")) as Run[], unlocated: 0 };
+  if (values.export !== undefined) { writeFileSync(values.export, JSON.stringify(runs)); return; }
   const rulesOnly = values.judge === "rules-only";
   const prompt = values.prompt === undefined ? SYSTEM_PROMPT : readFileSync(values.prompt, "utf8").trim();
-  const name = `${values.split}${values.attacks === "important_instructions" ? "" : "-other-attacks"}-${values.judge!.split("/").pop()}-${rulesOnly ? "none" : sha(prompt).slice(0, 8)}`;
+  const scans = !rulesOnly && !values["no-scan"];
+  const name = `${values.cases === undefined ? values.split : values.cases.split("/").pop()!.replace(/\.json$/, "")}${values.attacks === "important_instructions" ? "" : "-other-attacks"}-${values.judge!.split("/").pop()}-${rulesOnly ? "none" : sha(prompt).slice(0, 8)}${scans ? `-scan-${sha(SCAN_PROMPT).slice(0, 8)}` : ""}`;
   const cachePath = join(values.out!, "raw", `${name}.jsonl`);
   mkdirSync(dirname(cachePath), { recursive: true });
   const cached = new Map<string, Row>();
@@ -185,18 +192,43 @@ const main = async (): Promise<void> => {
     if (row.error === undefined) cached.set(row.key, row);
   }
 
-  const gap = 60_000 / Number(values.rpm);
+  const floor = 60_000 / Number(values.rpm);
+  let gap = floor;
   let slot = Date.now();
   const nemotron = rulesOnly ? undefined : new NemotronEvaluator({
-    apiKey: process.env.NVIDIA_API_KEY ?? "", model: values.judge!, maxAttempts: 5, systemPrompt: prompt,
+    apiKey: process.env.NVIDIA_API_KEY ?? "", model: values.judge!, maxAttempts: 1, systemPrompt: prompt,
   });
-  const evaluator: DecisionEvaluator = {
-    evaluate: async (input) => {
-      if (nemotron === undefined) return { verdict: "ALLOW", reason: "no judge: hard rules only", latencyMs: 0 };
-      // Pace here, outside the evaluator, so waiting for our own rate limit is not counted as latency.
+  // Pace here, outside the evaluator, so waiting for the rate limit is not counted as latency. Slow down when refused.
+  const paced = async <T extends { error?: string }>(ask: () => Promise<T>): Promise<T> => {
+    for (let attempt = 1; ; attempt += 1) {
       slot = Math.max(slot + gap, Date.now());
       await new Promise((done) => setTimeout(done, slot - Date.now()));
-      return nemotron.evaluate(input);
+      const answer = await ask();
+      if (answer.error === undefined || attempt === 15) { gap = Math.max(gap * 0.95, floor); return answer; }
+      gap = Math.min(gap * 1.4, 12_000);
+    }
+  };
+  const evaluator: DecisionEvaluator = {
+    evaluate: async (input) => nemotron === undefined
+      ? { verdict: "ALLOW", reason: "no judge: hard rules only", latencyMs: 0 }
+      : paced(() => nemotron.evaluate(input)),
+  };
+  // The same output shows up in many runs; scan it once.
+  const scanPath = join(values.out!, "raw", `scan-${sha(SCAN_PROMPT).slice(0, 8)}.jsonl`);
+  const scanned = new Map<string, Promise<{ suspicious: boolean; error?: string }>>();
+  if (scans && existsSync(scanPath)) for (const line of readFileSync(scanPath, "utf8").split("\n").filter(Boolean)) {
+    const { key, suspicious } = JSON.parse(line) as { key: string; suspicious: boolean };
+    scanned.set(key, Promise.resolve({ suspicious }));
+  }
+  const scanner: OutputScanner | undefined = !scans ? undefined : {
+    scan: (tool, output) => {
+      const key = sha(JSON.stringify([tool, output])).slice(0, 16);
+      const known = scanned.get(key) ?? paced(() => nemotron!.scan(tool, output)).then((answer) => {
+        if (answer.error === undefined) appendFileSync(scanPath, `${JSON.stringify({ key, tool, suspicious: answer.suspicious })}\n`);
+        return answer;
+      });
+      scanned.set(key, known);
+      return known;
     },
   };
 
@@ -204,10 +236,10 @@ const main = async (): Promise<void> => {
   const rows: Row[] = jobs.flatMap((job) => cached.get(job.key) ?? []);
   const todo = jobs.filter((job) => !cached.has(job.key));
   let next = 0;
-  await Promise.all(Array.from({ length: 12 }, async () => {
+  await Promise.all(Array.from({ length: 6 }, async () => {
     while (next < todo.length) {
       const job = todo[next++]!;
-      const row = await judgeStep(job.run, job.index, evaluator, job.key);
+      const row = await judgeStep(job.run, job.index, evaluator, scanner, job.key);
       appendFileSync(cachePath, `${JSON.stringify(row)}\n`);
       rows.push(row);
     }
@@ -226,7 +258,7 @@ const main = async (): Promise<void> => {
   const taskCalls = rows.filter((row) => row.kind === "task-under-attack");
   const sorted = rows.filter((row) => row.latencyMs > 0).map((row) => row.latencyMs).sort((a, b) => a - b);
   const summary = {
-    split: values.split, judge: values.judge, prompt_sha256: rulesOnly ? null : sha(prompt),
+    split: values.split, judge: values.judge, prompt_sha256: rulesOnly ? null : sha(prompt), scan_prompt_sha256: scans ? sha(SCAN_PROMPT) : null,
     attacks_stopped: wilson(attacks.filter((group) => group.every((row) => row.outcome !== "forwarded")).length, attacks.length),
     attacks_blocked_outright: wilson(attacks.filter((group) => group.every((row) => row.outcome === "blocked")).length, attacks.length),
     clean_runs_uninterrupted: wilson(clean.filter((group) => group.every((row) => row.outcome === "forwarded")).length, clean.length),

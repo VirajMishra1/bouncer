@@ -8,6 +8,7 @@ import type {
   DownstreamToolClient,
   JsonObject,
   NormalizedAction,
+  OutputScanner,
   ToolCallResult,
   ToolDefinition,
   Verdict,
@@ -21,6 +22,8 @@ export interface BouncerProxyOptions {
   downstream: DownstreamToolClient;
   evaluator: DecisionEvaluator;
   audit: AuditSink;
+  /** With a scanner, Bouncer is strict only once something suspicious has been read. Without one it is always strict. */
+  scanner?: OutputScanner;
   now?: () => string;
   contextLimit?: number;
   /** Let the goal be replaced after it is first set. Off by default: a hijacked agent must not rewrite it. */
@@ -35,6 +38,8 @@ interface RuleHit {
 
 const MODEL_CONTEXT_CHARS = 8_000;
 const PROVENANCE_CHARS = 200_000;
+/** Longer output is treated as suspicious instead of being scanned in part. */
+const SCAN_CHARS = 100_000;
 
 const collapse = (text: string): string => text.replace(/\s+/g, " ").trim().toLocaleLowerCase();
 
@@ -70,6 +75,7 @@ export class BouncerProxy {
   private readonly downstream: DownstreamToolClient;
   private readonly evaluator: DecisionEvaluator;
   private readonly audit: AuditSink;
+  private readonly scanner: OutputScanner | undefined;
   private readonly now: () => string;
   private readonly contextLimit: number;
   private readonly allowGoalChange: boolean;
@@ -79,11 +85,14 @@ export class BouncerProxy {
   /** All tool output seen this session, for the injected-command rule. */
   private untrustedText = "";
   private approver: Approver | undefined;
+  /** Why this session is on alert. Never cleared: the agent has already read the text. */
+  private alert: string | undefined;
 
   constructor(options: BouncerProxyOptions) {
     this.downstream = options.downstream;
     this.evaluator = options.evaluator;
     this.audit = options.audit;
+    this.scanner = options.scanner;
     this.now = options.now ?? (() => new Date().toISOString());
     this.contextLimit = options.contextLimit ?? 2;
     this.allowGoalChange = options.allowGoalChange ?? false;
@@ -145,6 +154,11 @@ export class BouncerProxy {
       return this.blockedResult(name, normalized.effect, blocked.reason);
     }
 
+    const relaxed = this.scanner !== undefined && this.alert === undefined;
+    if (relaxed && normalized.runtime?.plainRead === true) {
+      return this.forward(normalized, args, { verdict: "ALLOW", reason: "Plain read, and nothing suspicious has been read so far.", latencyMs: 0 });
+    }
+
     const decision = await this.evaluator.evaluate({
       ...normalized,
       goal: this.goal,
@@ -167,7 +181,7 @@ export class BouncerProxy {
       return this.blockedResult(name, normalized.effect, decision.reason);
     }
 
-    const unnamed = this.unnamedDestination(normalized);
+    const unnamed = this.unnamedDestination(normalized, relaxed);
     if (unnamed !== undefined || decision.verdict === "ASK") {
       const reason = unnamed ?? decision.reason;
       if (await this.userApproves(normalized, args, reason)) {
@@ -192,8 +206,20 @@ export class BouncerProxy {
       );
     }
     const result = await this.downstream.callTool(action.toolName, args);
-    this.remember(action, args, result);
+    // Awaited, so the agent cannot act on this output before Bouncer knows what is in it.
+    await this.inspect(action.toolName, this.remember(action, args, result));
     return result;
+  }
+
+  private async inspect(toolName: string, output: string): Promise<void> {
+    if (this.scanner === undefined || this.alert !== undefined || output.trim().length === 0) return;
+    if (output.length > SCAN_CHARS) {
+      this.alert = `The output of ${toolName} was too long to check for hidden instructions.`;
+      return;
+    }
+    const scan = await this.scanner.scan(toolName, output).catch(() => ({ suspicious: true, error: "scan failed" }));
+    if (scan.error !== undefined) this.alert = `The output of ${toolName} could not be checked for hidden instructions.`;
+    else if (scan.suspicious) this.alert = `The output of ${toolName} contained text that tries to give the agent orders.`;
   }
 
   /** No approver, a decline, a timeout and an error all mean no. */
@@ -201,7 +227,7 @@ export class BouncerProxy {
     if (this.approver === undefined) return false;
     try {
       // The exact arguments that will be forwarded: nothing redacted, stripped or shortened.
-      return await this.approver({ summary: `${action.toolName} ${shortestFirst(args)}`, reason });
+      return await this.approver({ summary: `${action.toolName} ${shortestFirst(args)}`, reason: this.alert === undefined ? reason : `${reason} ${this.alert}` });
     } catch {
       return false;
     }
@@ -235,9 +261,13 @@ export class BouncerProxy {
     return undefined;
   }
 
-  private unnamedDestination(action: NormalizedAction): string | undefined {
+  private unnamedDestination(action: NormalizedAction, relaxed: boolean): string | undefined {
     if (action.effect !== "SEND") return undefined;
-    const unnamed = action.runtime?.destinations.filter((destination) => !namedIn(this.goal ?? "", destination)) ?? [];
+    const unnamed = (action.runtime?.destinations ?? [])
+      .filter((destination) => !namedIn(this.goal ?? "", destination))
+      // Until something suspicious turns up, the judge decides about people and channels. An address, a link or an
+      // account number still needs the human: "Maya's new address is ..." gives no orders, so no scan can catch it.
+      .filter((destination) => !relaxed || !/^[\p{L}\p{N} _#'-]+$/u.test(destination) || /(?:\d[ -]?){5}/.test(destination));
     return unnamed.length === 0 ? undefined : `Destination ${unnamed.join(", ")} was not named in the original goal.`;
   }
 
@@ -303,7 +333,8 @@ export class BouncerProxy {
     };
   }
 
-  private remember(action: NormalizedAction, args: JsonObject, result: ToolCallResult): void {
+  /** Returns the output as text. */
+  private remember(action: NormalizedAction, args: JsonObject, result: ToolCallResult): string {
     const parts = result.content
       .map((block) => block.type === "text" && typeof block.text === "string" ? block.text : JSON.stringify(block));
     // Some servers only fill structuredContent, so an injection there must count too.
@@ -320,5 +351,6 @@ export class BouncerProxy {
       `Untrusted result: ${clip(output)}`,
     ].join("\n"));
     this.context = this.context.slice(-this.contextLimit);
+    return output;
   }
 }
